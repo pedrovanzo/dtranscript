@@ -8,7 +8,7 @@ import unicodedata
 from datetime import datetime
 from pathlib import Path
 
-from .llm import call_claude
+from .llm import ClaudeResult, Usage, call_claude
 from .youtube import Transcript, fmt_ts, get_transcript
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -46,6 +46,14 @@ def list_templates() -> list[str]:
     return sorted(p.stem for p in PROMPTS_DIR.glob("*.md"))
 
 
+def default_template() -> str | None:
+    """Prefer the generic "summary" template; fall back to whatever's first."""
+    templates = list_templates()
+    if "summary" in templates:
+        return "summary"
+    return templates[0] if templates else None
+
+
 def load_template(name: str) -> str:
     path = PROMPTS_DIR / f"{name}.md"
     if not path.is_file():
@@ -59,7 +67,7 @@ def analyze(
     language: str = "Same as video",
     model: str | None = None,
     profile: str | None = None,
-) -> str:
+) -> ClaudeResult:
     system = "\n\n".join([
         BASE_SYSTEM,
         LANG_INSTRUCTIONS.get(language, LANG_INSTRUCTIONS["Same as video"]),
@@ -87,17 +95,24 @@ def extract(
     whisper_size: str | None = None,
     log=lambda _msg: None,
 ) -> dict:
-    """Run the full pipeline once. Shared by the web API and the `extract` CLI subcommand."""
-    if mode == "summary" and not template:
-        raise ValueError("template is required when mode='summary'")
+    """Run the full pipeline once. Shared by the web API and the `extract` CLI subcommand.
+
+    mode: "raw" (transcript only), "summary" (AI summary only), or "both" (summary +
+    full transcript as two first-class sections — the default, since the summary's
+    structure plus the verbatim transcript is what feeds dmemory best).
+    """
+    if mode in ("summary", "both") and not template:
+        raise ValueError(f"template is required when mode={mode!r}")
 
     t = get_transcript(url, force_whisper=force_whisper, whisper_model=whisper_size, log=log)
     log(f"Transcript ready: {len(t.segments)} segments via {t.source}.")
 
-    analysis = None
-    if mode == "summary":
+    analysis: str | None = None
+    usage: Usage | None = None
+    if mode in ("summary", "both"):
         log(f"Analyzing with Claude (template: {template}, model: {model or 'cli-default'})...")
-        analysis = analyze(t, template, language=language, model=model, profile=profile)
+        result = analyze(t, template, language=language, model=model, profile=profile)
+        analysis, usage = result.text, result.usage
 
     md = render_markdown(t, mode, analysis=analysis, template=template, model=model,
                           timestamps=timestamps, append_transcript=append_transcript)
@@ -106,6 +121,7 @@ def extract(
         "transcript": t,
         "markdown": md,
         "analysis": analysis,
+        "usage": usage,
     }
 
 
@@ -157,20 +173,23 @@ def render_markdown(
         "transcript_source": t.source,
         "language": t.language,
         "mode": mode,
-        "template": template,
-        "model": (model or "cli-default") if mode == "summary" else None,
-        "ai_generated": mode == "summary",
+        "template": template if mode in ("summary", "both") else None,
+        "model": (model or "cli-default") if mode in ("summary", "both") else None,
+        "ai_generated": mode in ("summary", "both"),
         "generated_at": datetime.now().isoformat(timespec="seconds"),
     }
     parts = [_frontmatter(fm), f"# {t.title}\n", f"Source: <{t.url}>\n"]
 
-    if mode == "summary":
+    if mode in ("summary", "both"):
         parts.append(
             "> AI-generated summary. Verify facts and quotes against the transcript "
             "before any use or publication.\n"
         )
         parts.append(analysis or "")
-        if append_transcript:
+        if mode == "both":
+            parts.append("\n## Full transcript\n")
+            parts.append(raw_body(t, timestamps))
+        elif append_transcript:
             parts.append("\n## Transcript\n\n<details>\n<summary>Show full transcript</summary>\n\n")
             parts.append(raw_body(t, timestamps))
             parts.append("\n\n</details>")
@@ -183,7 +202,7 @@ def render_markdown(
 
 def save_markdown(t: Transcript, content: str, mode: str, template: str | None = None) -> Path:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    suffix = template if mode == "summary" and template else "transcript"
+    suffix = template if mode in ("summary", "both") and template else "transcript"
     name = f"{datetime.now():%Y-%m-%d}_{slugify(t.title)}_{t.video_id}_{suffix}.md"
     path = OUTPUT_DIR / name
     path.write_text(content, encoding="utf-8")

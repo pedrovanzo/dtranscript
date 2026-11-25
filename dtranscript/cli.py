@@ -13,7 +13,14 @@ import os
 import sys
 from datetime import datetime
 
-from .core import LANG_INSTRUCTIONS, analyze, list_templates, preferred_language, raw_body
+from .core import (
+    LANG_INSTRUCTIONS,
+    analyze,
+    default_template,
+    list_templates,
+    preferred_language,
+    raw_body,
+)
 from .llm import DEFAULT_PROFILE, PROFILE_CONFIG_DIRS
 from .youtube import fmt_ts, get_transcript
 
@@ -27,8 +34,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     extract_p = sub.add_parser("extract", help="Extract a YouTube video to JSON on stdout.")
     extract_p.add_argument("url")
-    extract_p.add_argument("--mode", choices=["raw", "summary"], default="raw")
-    extract_p.add_argument("--template", default=None, help="Required when --mode=summary.")
+    extract_p.add_argument("--mode", choices=["raw", "summary", "both"], default="both")
+    extract_p.add_argument("--template", default=None,
+                            help="Required when --mode=summary|both. Defaults to 'summary' template if present.")
     extract_p.add_argument("--language", choices=list(LANG_INSTRUCTIONS), default=None,
                             help="Defaults to settings.md's preferred_language.")
     extract_p.add_argument("--model", choices=MODELS, default="cli-default")
@@ -47,8 +55,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _run_extract(args: argparse.Namespace) -> dict:
-    if args.mode == "summary" and not args.template:
-        raise SystemExit("--template is required when --mode=summary")
+    needs_template = args.mode in ("summary", "both")
+    if needs_template and not args.template:
+        args.template = default_template()
+    if needs_template and not args.template:
+        raise SystemExit(f"--template is required when --mode={args.mode}; no templates found in prompts/")
     if args.template and args.template not in list_templates():
         raise SystemExit(f"Unknown template {args.template!r}; available: {list_templates()}")
 
@@ -59,12 +70,14 @@ def _run_extract(args: argparse.Namespace) -> dict:
                         whisper_model=args.whisper_size, log=lambda _msg: None)
 
     analysis = None
-    if args.mode == "summary":
-        analysis = analyze(t, args.template, language=language, model=model, profile=args.profile)
+    usage = None
+    if needs_template:
+        result = analyze(t, args.template, language=language, model=model, profile=args.profile)
+        analysis, usage = result.text, result.usage
 
-    content = analysis if args.mode == "summary" else raw_body(t, args.timestamps)
+    content = analysis if needs_template else raw_body(t, args.timestamps)
     full_transcript = None
-    if args.mode == "summary" and args.append_transcript:
+    if args.mode == "both" or (args.mode == "summary" and args.append_transcript):
         full_transcript = raw_body(t, args.timestamps)
 
     return {
@@ -84,6 +97,13 @@ def _run_extract(args: argparse.Namespace) -> dict:
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "content": content,
         "full_transcript": full_transcript,
+        "usage": None if usage is None else {
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cache_read_input_tokens": usage.cache_read_input_tokens,
+            "cache_creation_input_tokens": usage.cache_creation_input_tokens,
+            "cost_usd": usage.cost_usd,
+        },
     }
 
 

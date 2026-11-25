@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from dtranscript.core import (
     LANG_INSTRUCTIONS,
     OUTPUT_DIR,
+    default_template,
     extract,
     list_templates,
     preferred_language,
@@ -37,7 +38,7 @@ app.add_middleware(
 
 class ExtractRequest(BaseModel):
     url: str
-    mode: str = "raw"
+    mode: str = "both"
     template: str | None = None
     language: str | None = None
     model: str = "cli-default"
@@ -51,14 +52,15 @@ class ExtractRequest(BaseModel):
 @app.get("/api/config")
 def config():
     return {
-        "modes": ["raw", "summary"],
+        "modes": ["raw", "summary", "both"],
         "templates": list_templates(),
         "languages": list(LANG_INSTRUCTIONS),
         "models": MODELS,
         "profiles": list(PROFILE_CONFIG_DIRS),
         "whisper_sizes": WHISPER_SIZES,
         "defaults": {
-            "mode": "raw",
+            "mode": "both",
+            "template": default_template(),
             "language": preferred_language(),
             "model": "cli-default",
             "profile": DEFAULT_PROFILE,
@@ -72,8 +74,8 @@ def config():
 
 @app.post("/api/extract")
 def api_extract(req: ExtractRequest):
-    if req.mode == "summary" and not req.template:
-        raise HTTPException(400, "template is required when mode='summary'")
+    if req.mode in ("summary", "both") and not req.template:
+        raise HTTPException(400, f"template is required when mode={req.mode!r}")
 
     model = None if req.model == "cli-default" else req.model
     language = req.language or preferred_language()
@@ -96,11 +98,19 @@ def api_extract(req: ExtractRequest):
 
     t = result["transcript"]
     path = save_markdown(t, result["markdown"], req.mode, req.template)
+    usage = result["usage"]
 
     return {
         "title": t.title,
         "markdown": result["markdown"],
         "file_name": path.name,
+        "usage": None if usage is None else {
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "cache_read_input_tokens": usage.cache_read_input_tokens,
+            "cache_creation_input_tokens": usage.cache_creation_input_tokens,
+            "cost_usd": usage.cost_usd,
+        },
     }
 
 

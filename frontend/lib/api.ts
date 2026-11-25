@@ -9,6 +9,7 @@ export type Config = {
   whisper_sizes: string[];
   defaults: {
     mode: string;
+    template: string | null;
     language: string;
     model: string;
     profile: string;
@@ -32,10 +33,19 @@ export type ExtractRequest = {
   whisper_size: string | null;
 };
 
+export type Usage = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_input_tokens: number;
+  cache_creation_input_tokens: number;
+  cost_usd: number | null;
+};
+
 export type ExtractResult = {
   title: string;
   markdown: string;
   file_name: string;
+  usage: Usage | null;
 };
 
 export async function fetchConfig(): Promise<Config> {
@@ -44,11 +54,12 @@ export async function fetchConfig(): Promise<Config> {
   return res.json();
 }
 
-export async function extract(req: ExtractRequest): Promise<ExtractResult> {
+export async function extract(req: ExtractRequest, signal?: AbortSignal): Promise<ExtractResult> {
   const res = await fetch(`${API_BASE}/api/extract`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
+    signal,
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));

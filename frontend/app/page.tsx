@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
   Config,
@@ -9,13 +9,16 @@ import {
   fetchConfig,
   outputFileUrl,
 } from "@/lib/api";
+import { PhaseList, Spinner, phasesForMode, type PhaseState } from "@/components/phase-list";
+import { TokenizationTeaser } from "@/components/tokenization-teaser";
+import { UsageLine } from "@/components/usage-line";
 
 export default function Home() {
   const [config, setConfig] = useState<Config | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
 
   const [url, setUrl] = useState("");
-  const [mode, setMode] = useState("raw");
+  const [mode, setMode] = useState("both");
   const [template, setTemplate] = useState<string | null>(null);
   const [language, setLanguage] = useState<string | null>(null);
   const [model, setModel] = useState("cli-default");
@@ -27,15 +30,17 @@ export default function Home() {
   const [optionsOpen, setOptionsOpen] = useState(false);
 
   const [loading, setLoading] = useState(false);
+  const [phaseState, setPhaseState] = useState<PhaseState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ExtractResult | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     fetchConfig()
       .then((cfg) => {
         setConfig(cfg);
         setMode(cfg.defaults.mode);
-        setTemplate(cfg.templates[0] ?? null);
+        setTemplate(cfg.defaults.template ?? cfg.templates[0] ?? null);
         setLanguage(cfg.defaults.language);
         setModel(cfg.defaults.model);
         setProfile(cfg.defaults.profile);
@@ -52,32 +57,56 @@ export default function Home() {
       setError("Paste a YouTube URL first.");
       return;
     }
-    if (mode === "summary" && !template) {
+    const needsTemplate = mode === "summary" || mode === "both";
+    if (needsTemplate && !template) {
       setError("No template selected. Add a .md file to prompts/.");
       return;
     }
     setLoading(true);
+    setPhaseState("loading");
     setError(null);
     setResult(null);
+    const controller = new AbortController();
+    abortRef.current = controller;
     try {
-      const res = await extract({
-        url,
-        mode,
-        template: mode === "summary" ? template : null,
-        language: mode === "summary" ? language : null,
-        model,
-        profile,
-        timestamps,
-        append_transcript: appendTranscript,
-        force_whisper: forceWhisper,
-        whisper_size: whisperSize,
-      });
+      const res = await extract(
+        {
+          url,
+          mode,
+          template: needsTemplate ? template : null,
+          language: needsTemplate ? language : null,
+          model,
+          profile,
+          timestamps,
+          append_transcript: appendTranscript,
+          force_whisper: forceWhisper,
+          whisper_size: whisperSize,
+        },
+        controller.signal,
+      );
       setResult(res);
+      setPhaseState("done");
     } catch (err) {
-      setError(String(err instanceof Error ? err.message : err));
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setPhaseState("cancelled");
+        setError(
+          "Request cancelled — dismissed from this UI only. dtranscript's backend has no way to " +
+            "interrupt an in-flight Claude call once started, so if the AI summary step had already " +
+            "begun, it may keep running on the server and will still incur its usual token cost even " +
+            "though you'll never see the result here.",
+        );
+      } else {
+        setPhaseState("error");
+        setError(String(err instanceof Error ? err.message : err));
+      }
     } finally {
       setLoading(false);
+      abortRef.current = null;
     }
+  }
+
+  function cancel() {
+    abortRef.current?.abort();
   }
 
   if (configError) {
@@ -109,12 +138,26 @@ export default function Home() {
           onKeyDown={(e) => e.key === "Enter" && run()}
         />
         <button
-          className="rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-50"
+          className="flex items-center gap-2 rounded-md bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-50"
           onClick={run}
           disabled={loading}
         >
+          {loading && <Spinner />}
           {loading ? "Running..." : "Run"}
         </button>
+        {loading && (
+          <button
+            className="rounded-md border border-black/15 px-3 py-2 text-sm dark:border-white/15"
+            onClick={cancel}
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-start gap-4">
+        <PhaseList phases={phasesForMode(mode)} state={phaseState} />
+        {loading && <TokenizationTeaser />}
       </div>
 
       <div className="flex flex-wrap gap-4">
@@ -126,13 +169,13 @@ export default function Home() {
           >
             {config.modes.map((m) => (
               <option key={m} value={m}>
-                {m === "raw" ? "Raw transcript" : "AI summary"}
+                {m === "raw" ? "Raw transcript" : m === "summary" ? "AI summary" : "Raw + AI summary"}
               </option>
             ))}
           </select>
         </Field>
 
-        {mode === "summary" && (
+        {mode !== "raw" && (
           <>
             <Field label="Summary template">
               <select
@@ -187,11 +230,13 @@ export default function Home() {
         <summary className="cursor-pointer text-sm font-medium">Options</summary>
         <div className="mt-3 flex flex-wrap gap-4">
           <Checkbox label="Timestamps in transcript" checked={timestamps} onChange={setTimestamps} />
-          <Checkbox
-            label="Append full transcript to summary"
-            checked={appendTranscript}
-            onChange={setAppendTranscript}
-          />
+          {mode === "summary" && (
+            <Checkbox
+              label="Append full transcript to summary"
+              checked={appendTranscript}
+              onChange={setAppendTranscript}
+            />
+          )}
           <Checkbox label="Skip captions, force Whisper" checked={forceWhisper} onChange={setForceWhisper} />
 
           <Field label="Whisper model">
@@ -241,6 +286,7 @@ export default function Home() {
           <div className="prose prose-sm dark:prose-invert max-w-none rounded-md border border-black/10 p-4 dark:border-white/10">
             <ReactMarkdown>{result.markdown}</ReactMarkdown>
           </div>
+          <UsageLine usage={result.usage} />
         </div>
       )}
     </main>

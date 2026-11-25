@@ -27,10 +27,12 @@ Design notes:
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 # Mirrors the claude-work/claude-personal functions in ~/.zshrc. "regular"
@@ -79,19 +81,41 @@ def claude_env(profile: str | None = None) -> dict[str, str]:
     return env
 
 
+@dataclass
+class Usage:
+    input_tokens: int
+    output_tokens: int
+    cache_read_input_tokens: int
+    cache_creation_input_tokens: int
+    cost_usd: float | None
+
+
+@dataclass
+class ClaudeResult:
+    text: str
+    usage: Usage | None
+
+
 def call_claude(
     prompt: str,
     system: str = "",
     model: str | None = None,
     profile: str | None = None,
     timeout: int = 900,
-) -> str:
-    """Send `prompt` to Claude via the CLI and return the text reply."""
+) -> ClaudeResult:
+    """Send `prompt` to Claude via the CLI and return the text reply plus token usage/cost.
+
+    Uses `--output-format json`: the CLI occasionally appends stray diagnostic lines
+    (e.g. "Client.listTools() called but server does not advertise tools capability")
+    after its real output on stdout. In text mode that noise silently gets appended to
+    the answer; in json mode the result is always one single-line JSON object (multi-line
+    answers are embedded as an escaped string), so only the first stdout line is ever read.
+    """
     model = model or os.getenv("DTRANSCRIPT_MODEL") or None
     cmd = [
         claude_binary(),
         "-p",
-        "--output-format", "text",
+        "--output-format", "json",
         "--tools", "",
         "--setting-sources", "",
         "--no-session-persistence",
@@ -128,4 +152,22 @@ def call_claude(
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()[-2000:]
         raise LLMError(f"claude CLI exited with code {result.returncode}: {detail}")
-    return result.stdout.strip()
+
+    first_line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
+    try:
+        payload = json.loads(first_line)
+    except json.JSONDecodeError as exc:
+        raise LLMError(f"claude CLI did not return valid JSON: {result.stdout.strip()[:500]}") from exc
+
+    if payload.get("is_error"):
+        raise LLMError(payload.get("result") or "claude CLI reported an error.")
+
+    usage_raw = payload.get("usage") or {}
+    usage = Usage(
+        input_tokens=int(usage_raw.get("input_tokens", 0)),
+        output_tokens=int(usage_raw.get("output_tokens", 0)),
+        cache_read_input_tokens=int(usage_raw.get("cache_read_input_tokens", 0)),
+        cache_creation_input_tokens=int(usage_raw.get("cache_creation_input_tokens", 0)),
+        cost_usd=payload.get("total_cost_usd"),
+    )
+    return ClaudeResult(text=(payload.get("result") or "").strip(), usage=usage)
