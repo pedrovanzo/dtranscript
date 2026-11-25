@@ -1,4 +1,5 @@
-gradio>=5.0
+fastapi>=0.115
+uvicorn[standard]>=0.30
 youtube-transcript-api>=1.0
 yt-dlp[default]
 faster-whisper>=1.1

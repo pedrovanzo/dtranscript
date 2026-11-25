@@ -19,7 +19,8 @@ URL ─► YouTube captions (youtube-transcript-api)      fast, free
 
 | Tool | Why | Check |
 |---|---|---|
-| Python 3.11+ | runs the app | `python --version` |
+| Python 3.11+ | runs the backend (FastAPI) and the pipeline | `python --version` |
+| Node.js 20+ | runs the frontend (Next.js) | `node --version` |
 | Claude Code CLI, logged in | AI summaries (raw mode works without it) | `claude -p "hello"` |
 
 You don't need ffmpeg: faster-whisper decodes audio through PyAV.
@@ -43,6 +44,7 @@ cd dtranscript
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+cd frontend && npm install && cd ..
 ```
 
 **Windows** (PowerShell):
@@ -52,29 +54,35 @@ cd dtranscript
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
+cd frontend; npm install; cd ..
 ```
 
 Don't mix the two: `.venv\Scripts\activate` is a Windows path and does nothing on macOS/Linux (and vice versa for `source .venv/bin/activate`).
 
-## Run the server
+## Run the app
 
-**macOS / Linux**:
+The app is two processes: a FastAPI backend (the pipeline) and a Next.js frontend (the UI). `scripts/dev.sh` starts both:
+
 ```bash
-source .venv/bin/activate
-python app.py
+./scripts/dev.sh
 ```
 
-**Windows**:
-```powershell
-.venv\Scripts\activate
-python app.py
+In VS Code, the same thing is bound to the default build task — **Cmd+Shift+B** (macOS) / **Ctrl+Shift+B** (Windows/Linux) — via `.vscode/tasks.json`.
+
+Open **http://localhost:3000** in your browser (the frontend calls the backend at `http://127.0.0.1:7860`). Stop both with `Ctrl+C`.
+
+To run them separately instead:
+```bash
+source .venv/bin/activate   # .venv\Scripts\activate on Windows
+python app.py                # backend, http://127.0.0.1:7860
+```
+```bash
+cd frontend && npm run dev   # frontend, http://localhost:3000
 ```
 
-Open **http://127.0.0.1:7860** in your browser. Stop the server with `Ctrl+C` in the terminal.
+To use another backend port: `DTRANSCRIPT_PORT=8080 python app.py` (bash/zsh) or `$env:DTRANSCRIPT_PORT=8080; python app.py` (PowerShell) — then also set `NEXT_PUBLIC_API_URL=http://127.0.0.1:8080` for the frontend.
 
-To use another port: `DTRANSCRIPT_PORT=8080 python app.py` (bash/zsh) or `$env:DTRANSCRIPT_PORT=8080; python app.py` (PowerShell).
-
-The server binds only to `127.0.0.1`, so it is not reachable from other machines.
+The backend binds only to `127.0.0.1`, so it is not reachable from other machines.
 
 If you ever need to start over, delete the `.venv` folder and recreate it — never move an existing `.venv` to a new location; the scripts inside it (`pip`, `pytest`, ...) hardcode the absolute path they were created at and break if the folder moves.
 
@@ -82,23 +90,67 @@ If you ever need to start over, delete the `.venv` folder and recreate it — ne
 
 1. Paste a URL. Supported formats: `watch?v=`, `youtu.be/`, `/shorts/`, `/live/`, `/embed/`, or a bare 11-character video ID.
 2. Pick a **Mode**:
-   - **Raw transcript**: no AI involved.
+   - **Raw transcript** (default): no AI involved. Template/language are hidden — they don't apply.
    - **AI summary**: pick a **template**, an **output language** and a **Claude model** (`CLI default`, `sonnet`, `opus`, `haiku`).
-3. Click **Run**. The status box shows progress. The preview shows the result, and the `.md` file is saved in `output/` and offered for download.
+3. Click **Run** (blocking — no live progress log, just a spinner). The preview shows the result, and the `.md` file is saved in `output/` and offered for download.
 
 **Options** (collapsed panel):
-- timestamps on or off;
-- append the full transcript to the summary (inside a collapsible `<details>` block);
+- timestamps on or off (default: **off**);
+- append the full transcript to the summary, inside a collapsible `<details>` block (default: **on**);
 - skip captions and force Whisper, for example when the auto-captions are bad;
-- Whisper model size: `tiny` is fastest, `large-v3` is the most accurate. The model downloads on first use.
+- Whisper model size: `tiny` is fastest, `large-v3` is the most accurate. The model downloads on first use;
+- Claude account/profile — which `CLAUDE_CONFIG_DIR` the `claude` subprocess runs with (mirrors `claude-work`/`claude-personal` shell functions).
+
+Defaults for mode, timestamps and append-transcript were chosen to favor a complete, unadorned transcript — the common case when feeding output elsewhere (see dmemory's "Extract video" ritual, below) rather than a quick human read.
+
+## Default output language
+
+`settings.md` (repo root) holds a single preference, read at startup:
+```
+preferred_language: English
+```
+This is the **default** value of the Output language dropdown (and the `extract` CLI subcommand's `--language`, see below) — change the file to change the default; it's not read per-request.
 
 ## Custom summary shapes
 
 Each `.md` file in `prompts/` becomes a template in the dropdown. The file content describes the output structure you want. See `prompts/summary.md` and `prompts/news-brief.md`.
 
-To add a template, create `prompts/my-shape.md` and click **Reload templates**. You don't need to restart the server.
+To add a template, create `prompts/my-shape.md` and refresh the page — no restart needed.
 
 The app always prepends base rules: use only the transcript, never invent facts, quote verbatim with `[mm:ss]` timestamps, and output Markdown only.
+
+## `extract` CLI subcommand
+
+For scripted/automated use (e.g. dmemory's "Extract video" ritual) rather than the browser UI:
+
+```bash
+python -m dtranscript extract <url> [flags]
+```
+
+| Flag | Choices | Default |
+|---|---|---|
+| `--mode` | `raw`, `summary` | `raw` |
+| `--template` | any file under `prompts/` (no extension) | — (required if `--mode=summary`) |
+| `--language` | `Same as video`, `Português`, `English` | `settings.md`'s `preferred_language` |
+| `--model` | `cli-default`, `sonnet`, `opus`, `haiku` | `cli-default` |
+| `--profile` | `work`, `personal`, `regular` | `work` |
+| `--timestamps` / `--no-timestamps` | — | `--no-timestamps` |
+| `--append-full-transcript` / `--no-append-full-transcript` | — | `--append-full-transcript` |
+| `--force-whisper` | — | off |
+| `--whisper-size` | `tiny`, `base`, `small`, `medium`, `large-v3` | `$DTRANSCRIPT_WHISPER_MODEL` or `small` |
+
+Unlike the web UI, `extract` writes **nothing to `output/`** — it prints one JSON object to stdout and exits:
+
+```json
+{
+  "title": "...", "video_id": "...", "url": "...", "channel": "...",
+  "upload_date": "...", "duration": "12:34", "transcript_source": "captions:en",
+  "mode": "raw", "template": null, "model": null, "language": "English",
+  "profile": "work", "timestamps": false, "generated_at": "2026-11-25T13:00:00",
+  "content": "...", "full_transcript": null
+}
+```
+`content` is the summary text (`mode=summary`) or the transcript body (`mode=raw`). `full_transcript` is populated only when `mode=summary` and `--append-full-transcript` was used. On failure, it prints `{"error": "..."}` to stdout and exits non-zero.
 
 ## How the Claude call works
 
@@ -123,11 +175,19 @@ claude -p --output-format text --tools "" --setting-sources "" --no-session-pers
 | `DTRANSCRIPT_HOST` | `127.0.0.1` | Bind address |
 | `DTRANSCRIPT_MODEL` | CLI default | Claude model when the UI shows "CLI default" |
 | `DTRANSCRIPT_CLAUDE_BIN` | `claude` on PATH | Full path to the CLI |
+| `DTRANSCRIPT_CLAUDE_PROFILE` | `work` | `work`, `personal` or `regular` — fallback account when a caller doesn't pass `profile` explicitly |
 | `DTRANSCRIPT_WHISPER_MODEL` | `small` | Default Whisper size |
 | `DTRANSCRIPT_WHISPER_DEVICE` | `auto` | `auto`, `cpu` or `cuda`. `auto` falls back to CPU if the CUDA libraries are missing |
 | `DTRANSCRIPT_WHISPER_COMPUTE` | `int8` on CPU | CTranslate2 compute type |
 | `DTRANSCRIPT_OUTPUT_DIR` | `./output` | Where `.md` files go |
 | `DTRANSCRIPT_PROMPTS_DIR` | `./prompts` | Template folder |
+| `DTRANSCRIPT_SETTINGS_FILE` | `./settings.md` | Preferences file (currently just `preferred_language`) |
+
+Frontend-only (set in `frontend/.env.local`, not needed for the default setup):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `NEXT_PUBLIC_API_URL` | `http://127.0.0.1:7860` | Backend base URL the frontend calls |
 
 ## Tests
 

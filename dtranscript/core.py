@@ -9,11 +9,12 @@ from datetime import datetime
 from pathlib import Path
 
 from .llm import call_claude
-from .youtube import Transcript, fmt_ts
+from .youtube import Transcript, fmt_ts, get_transcript
 
 ROOT = Path(__file__).resolve().parent.parent
 PROMPTS_DIR = Path(os.getenv("DTRANSCRIPT_PROMPTS_DIR", ROOT / "prompts"))
 OUTPUT_DIR = Path(os.getenv("DTRANSCRIPT_OUTPUT_DIR", ROOT / "output"))
+SETTINGS_FILE = Path(os.getenv("DTRANSCRIPT_SETTINGS_FILE", ROOT / "settings.md"))
 
 BASE_SYSTEM = """You analyze transcripts of YouTube videos.
 Rules:
@@ -29,6 +30,16 @@ LANG_INSTRUCTIONS = {
     "Português": "Write in Brazilian Portuguese.",
     "English": "Write in English.",
 }
+
+
+def preferred_language() -> str:
+    """Default output language, read from settings.md (falls back to English)."""
+    try:
+        text = SETTINGS_FILE.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "English"
+    match = re.search(r"^preferred_language:\s*(.+)$", text, re.MULTILINE)
+    return match.group(1).strip() if match else "English"
 
 
 def list_templates() -> list[str]:
@@ -63,6 +74,41 @@ def analyze(
     return call_claude(prompt, system=system, model=model, profile=profile)
 
 
+def extract(
+    url: str,
+    mode: str,
+    template: str | None = None,
+    language: str = "Same as video",
+    model: str | None = None,
+    profile: str | None = None,
+    timestamps: bool = False,
+    append_transcript: bool = True,
+    force_whisper: bool = False,
+    whisper_size: str | None = None,
+    log=lambda _msg: None,
+) -> dict:
+    """Run the full pipeline once. Shared by the web API and the `extract` CLI subcommand."""
+    if mode == "summary" and not template:
+        raise ValueError("template is required when mode='summary'")
+
+    t = get_transcript(url, force_whisper=force_whisper, whisper_model=whisper_size, log=log)
+    log(f"Transcript ready: {len(t.segments)} segments via {t.source}.")
+
+    analysis = None
+    if mode == "summary":
+        log(f"Analyzing with Claude (template: {template}, model: {model or 'cli-default'})...")
+        analysis = analyze(t, template, language=language, model=model, profile=profile)
+
+    md = render_markdown(t, mode, analysis=analysis, template=template, model=model,
+                          timestamps=timestamps, append_transcript=append_transcript)
+
+    return {
+        "transcript": t,
+        "markdown": md,
+        "analysis": analysis,
+    }
+
+
 # --------------------------------------------------------------------------- #
 # Markdown rendering
 # --------------------------------------------------------------------------- #
@@ -86,7 +132,7 @@ def _frontmatter(fields: dict) -> str:
     return "---\n" + "\n".join(lines) + "\n---\n"
 
 
-def _raw_body(t: Transcript, timestamps: bool) -> str:
+def raw_body(t: Transcript, timestamps: bool) -> str:
     if timestamps:
         return "\n".join(f"**[{fmt_ts(s.start)}]** {s.text}  " for s in t.segments)
     return t.plain_text()
@@ -126,11 +172,11 @@ def render_markdown(
         parts.append(analysis or "")
         if append_transcript:
             parts.append("\n## Transcript\n\n<details>\n<summary>Show full transcript</summary>\n\n")
-            parts.append(_raw_body(t, timestamps))
+            parts.append(raw_body(t, timestamps))
             parts.append("\n\n</details>")
     else:
         parts.append("## Transcript\n")
-        parts.append(_raw_body(t, timestamps))
+        parts.append(raw_body(t, timestamps))
 
     return "\n".join(parts).rstrip() + "\n"
 

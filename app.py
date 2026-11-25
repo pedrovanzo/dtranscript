@@ -1,115 +1,124 @@
-"""dtranscript web UI (Gradio). Run: python app.py  ->  http://127.0.0.1:7860"""
+"""dtranscript web API (FastAPI). Run: python app.py  ->  http://127.0.0.1:7860
+
+Serves the JSON API the frontend/ (Next.js) app talks to. Gradio has been retired;
+the extraction/Whisper/Claude-bridge pipeline in dtranscript/ is unchanged.
+"""
 
 from __future__ import annotations
 
 import os
 
-import gradio as gr
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 from dtranscript.core import (
     LANG_INSTRUCTIONS,
-    analyze,
+    OUTPUT_DIR,
+    extract,
     list_templates,
-    render_markdown,
+    preferred_language,
     save_markdown,
 )
-from dtranscript.llm import DEFAULT_PROFILE
-from dtranscript.youtube import get_transcript
+from dtranscript.llm import DEFAULT_PROFILE, PROFILE_CONFIG_DIRS
 
-MODES = {"Raw transcript": "raw", "AI summary": "summary"}
-MODELS = ["CLI default", "sonnet", "opus", "haiku"]
+MODELS = ["cli-default", "sonnet", "opus", "haiku"]
 WHISPER_SIZES = ["tiny", "base", "small", "medium", "large-v3"]
-PROFILES = {"Work": "work", "Personal": "personal", "Regular (no override)": "regular"}
-PROFILE_LABELS = {v: k for k, v in PROFILES.items()}
+
+app = FastAPI(title="dtranscript")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
-def run(url, mode_label, template, language, model_label, profile_label, timestamps,
-        append_transcript, force_whisper, whisper_size):
-    log_lines: list[str] = []
+class ExtractRequest(BaseModel):
+    url: str
+    mode: str = "raw"
+    template: str | None = None
+    language: str | None = None
+    model: str = "cli-default"
+    profile: str = DEFAULT_PROFILE
+    timestamps: bool = False
+    append_transcript: bool = True
+    force_whisper: bool = False
+    whisper_size: str | None = None
 
-    def log(msg: str):
-        log_lines.append(msg)
 
-    def status():
-        return "\n".join(log_lines)
+@app.get("/api/config")
+def config():
+    return {
+        "modes": ["raw", "summary"],
+        "templates": list_templates(),
+        "languages": list(LANG_INSTRUCTIONS),
+        "models": MODELS,
+        "profiles": list(PROFILE_CONFIG_DIRS),
+        "whisper_sizes": WHISPER_SIZES,
+        "defaults": {
+            "mode": "raw",
+            "language": preferred_language(),
+            "model": "cli-default",
+            "profile": DEFAULT_PROFILE,
+            "timestamps": False,
+            "append_transcript": True,
+            "force_whisper": False,
+            "whisper_size": os.getenv("DTRANSCRIPT_WHISPER_MODEL", "small"),
+        },
+    }
 
-    mode = MODES[mode_label]
-    model = None if model_label == "CLI default" else model_label
-    profile = PROFILES[profile_label]
 
-    if not (url or "").strip():
-        yield "", None, "Paste a YouTube URL first."
-        return
-    if mode == "summary" and not template:
-        yield "", None, "No template selected. Add a .md file to prompts/."
-        return
+@app.post("/api/extract")
+def api_extract(req: ExtractRequest):
+    if req.mode == "summary" and not req.template:
+        raise HTTPException(400, "template is required when mode='summary'")
+
+    model = None if req.model == "cli-default" else req.model
+    language = req.language or preferred_language()
 
     try:
-        yield "", None, "Starting..."
-        t = get_transcript(url, force_whisper=force_whisper, whisper_model=whisper_size, log=log)
-        log(f"Transcript ready: {len(t.segments)} segments via {t.source}.")
-        yield "", None, status()
+        result = extract(
+            req.url,
+            req.mode,
+            template=req.template,
+            language=language,
+            model=model,
+            profile=req.profile,
+            timestamps=req.timestamps,
+            append_transcript=req.append_transcript,
+            force_whisper=req.force_whisper,
+            whisper_size=req.whisper_size,
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"{type(exc).__name__}: {exc}") from exc
 
-        analysis = None
-        if mode == "summary":
-            log(f"Analyzing with Claude (template: {template}, model: {model_label})...")
-            yield "", None, status()
-            analysis = analyze(t, template, language=language, model=model, profile=profile)
+    t = result["transcript"]
+    path = save_markdown(t, result["markdown"], req.mode, req.template)
 
-        md = render_markdown(t, mode, analysis=analysis, template=template, model=model,
-                             timestamps=timestamps, append_transcript=append_transcript)
-        path = save_markdown(t, md, mode, template)
-        log(f"Saved: {path}")
-        yield md, str(path), status()
-    except Exception as exc:  # surface any failure in the UI
-        log(f"ERROR: {type(exc).__name__}: {exc}")
-        yield "", None, status()
+    return {
+        "title": t.title,
+        "markdown": result["markdown"],
+        "file_name": path.name,
+    }
 
 
-def build_ui() -> gr.Blocks:
-    templates = list_templates()
-    with gr.Blocks(title="dtranscript") as demo:
-        gr.Markdown("# dtranscript\nYouTube video or Short to Markdown transcript or AI summary.")
-
-        with gr.Row():
-            url = gr.Textbox(label="YouTube URL", placeholder="https://www.youtube.com/watch?v=... or /shorts/...", scale=4)
-            go = gr.Button("Run", variant="primary", scale=1)
-
-        with gr.Row():
-            mode = gr.Radio(list(MODES), value="AI summary", label="Mode")
-            template = gr.Dropdown(templates, value=templates[0] if templates else None, label="Summary template")
-            language = gr.Dropdown(list(LANG_INSTRUCTIONS), value="Same as video", label="Output language")
-            model = gr.Dropdown(MODELS, value="CLI default", label="Claude model")
-
-        with gr.Accordion("Options", open=False):
-            with gr.Row():
-                timestamps = gr.Checkbox(value=True, label="Timestamps in transcript")
-                append_transcript = gr.Checkbox(value=False, label="Append full transcript to summary")
-                force_whisper = gr.Checkbox(value=False, label="Skip captions, force Whisper")
-                whisper_size = gr.Dropdown(WHISPER_SIZES,
-                                           value=os.getenv("DTRANSCRIPT_WHISPER_MODEL", "small"),
-                                           label="Whisper model")
-                profile = gr.Dropdown(list(PROFILES),
-                                      value=PROFILE_LABELS[DEFAULT_PROFILE],
-                                      label="Claude account",
-                                      info="Which CLAUDE_CONFIG_DIR to run `claude` with (mirrors the claude-work/claude-personal shell functions).")
-            refresh = gr.Button("Reload templates", size="sm")
-
-        status = gr.Textbox(label="Status", lines=4, interactive=False)
-        file_out = gr.File(label="Markdown file")
-        preview = gr.Markdown(label="Preview")
-
-        inputs = [url, mode, template, language, model, profile, timestamps, append_transcript,
-                  force_whisper, whisper_size]
-        go.click(run, inputs, [preview, file_out, status])
-        url.submit(run, inputs, [preview, file_out, status])
-        refresh.click(lambda: gr.Dropdown(choices=list_templates()), None, template)
-
-    return demo
+@app.get("/api/output/{filename}")
+def get_output_file(filename: str):
+    if "/" in filename or "\\" in filename or filename in (".", ".."):
+        raise HTTPException(400, "invalid filename")
+    path = OUTPUT_DIR / filename
+    if not path.is_file():
+        raise HTTPException(404, "not found")
+    return FileResponse(path, filename=filename, media_type="text/markdown")
 
 
 if __name__ == "__main__":
-    build_ui().queue().launch(
-        server_name=os.getenv("DTRANSCRIPT_HOST", "127.0.0.1"),
-        server_port=int(os.getenv("DTRANSCRIPT_PORT", "7860")),
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host=os.getenv("DTRANSCRIPT_HOST", "127.0.0.1"),
+        port=int(os.getenv("DTRANSCRIPT_PORT", "7860")),
     )

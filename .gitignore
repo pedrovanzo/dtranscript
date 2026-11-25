@@ -13,10 +13,12 @@ venv/
 output/*
 !output/.gitkeep
 
-# Gradio / OS / editors
-.gradio/
-flagged/
+# Frontend (Next.js)
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# OS / editors
 .DS_Store
 Thumbs.db
-.vscode/
 .idea/
