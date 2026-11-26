@@ -8,7 +8,8 @@ function formatTokenCount(n: number): string {
 export function UsageLine({ usage }: { usage: Usage | null }) {
   if (!usage) return null;
 
-  const total = usage.input_tokens + usage.output_tokens + usage.cache_read_input_tokens;
+  const cached = usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
+  const total = usage.input_tokens + usage.output_tokens + cached;
   const parts = [`${formatTokenCount(total)} tokens`];
   if (usage.cost_usd !== null) {
     parts.push(`$${usage.cost_usd < 0.01 ? usage.cost_usd.toFixed(4) : usage.cost_usd.toFixed(2)}`);
@@ -22,9 +23,9 @@ export function UsageLine({ usage }: { usage: Usage | null }) {
       <div className="mt-1 flex flex-col gap-1 pl-3">
         <span>
           {formatTokenCount(usage.input_tokens)} in / {formatTokenCount(usage.output_tokens)} out
-          {usage.cache_read_input_tokens ? ` / ${formatTokenCount(usage.cache_read_input_tokens)} cached` : ""}
+          {cached ? ` / ${formatTokenCount(cached)} cached` : ""}
         </span>
-        {usage.cache_read_input_tokens > 0 && (
+        {cached > 0 && (
           <span>
             Cached tokens are mostly fixed overhead the Claude Code CLI loads on every call (its own
             tool/skill catalog, not anything dtranscript added) — billed at a steep discount vs. fresh
