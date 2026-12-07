@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import {
@@ -122,11 +123,19 @@ export default function Home() {
 
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 p-8">
-      <div>
-        <h1 className="text-2xl font-semibold">dtranscript</h1>
-        <p className="text-sm opacity-70">
-          YouTube video or Short to Markdown transcript or AI summary.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">dtranscript</h1>
+          <p className="text-sm opacity-70">
+            YouTube video or Short to Markdown transcript or AI summary.
+          </p>
+        </div>
+        <Link
+          href="/v2"
+          className="shrink-0 rounded-md border border-black/15 px-3 py-2 text-sm font-medium opacity-80 hover:opacity-100 dark:border-white/15"
+        >
+          Try v2 (async, chunked) →
+        </Link>
       </div>
 
       <div className="flex gap-2">

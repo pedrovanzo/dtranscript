@@ -29,7 +29,7 @@ WHISPER_SIZES = ["tiny", "base", "small", "medium", "large-v3"]
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="dtranscript")
+    parser = argparse.ArgumentParser(prog="engine")
     sub = parser.add_subparsers(dest="command", required=True)
 
     extract_p = sub.add_parser("extract", help="Extract a YouTube video to JSON on stdout.")

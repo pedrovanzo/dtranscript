@@ -119,13 +119,44 @@ To add a template, create `prompts/my-shape.md` and refresh the page — no rest
 
 The app always prepends base rules: use only the transcript, never invent facts, quote verbatim with `[mm:ss]` timestamps, and output Markdown only.
 
+## Pipeline v2 (async, chunked, Metal-accelerated) — optional
+
+A second, opt-in pipeline for long/caption-less videos (livestream VODs especially),
+where v1's single-threaded, CPU-only Whisper fallback can run past the UI's timeout.
+See `PIPELINE_V2.md` for the full design. v1 above is untouched and remains the default.
+
+Try it at **http://localhost:3000/v2** (the "Try v2" link on the main page). Extra,
+optional setup (only needed to transcribe videos without captions via this pipeline —
+captions-only videos work with no extra setup):
+
+```bash
+brew install whisper.cpp   # provides the `whisper-cli` binary, Metal-accelerated on Apple Silicon
+mkdir -p ~/.cache/whisper-cpp-models
+curl -fSL -o ~/.cache/whisper-cpp-models/ggml-small.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
+```
+
+Other model sizes (`tiny`, `base`, `medium`, `large-v3`) follow the same URL pattern
+(`ggml-<size>.bin`) — download whichever sizes you plan to use.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DTRANSCRIPT_WHISPER_CPP_BIN` | `whisper-cli` on PATH | Full path to the binary |
+| `DTRANSCRIPT_WHISPER_CPP_MODELS` | `~/.cache/whisper-cpp-models` | Where `ggml-*.bin` files are looked up |
+| `DTRANSCRIPT_JOBS_DIR` | `./.jobs` | Per-job checkpoints (audio, chunk WAVs, manifest) — gitignored |
+
 ## `extract` CLI subcommand
 
 For scripted/automated use (e.g. dmemory's "Extract video" ritual) rather than the browser UI:
 
 ```bash
-python -m dtranscript extract <url> [flags]
+python -m engine extract <url> [flags]
 ```
+
+Note for dmemory: this used to be `python -m dtranscript extract` — the inner Python
+package was renamed from `dtranscript/` to `engine/` (it shared its name with the repo
+itself, which was confusing). `scripts/extract-video.mjs` on the dmemory side still
+invokes the old `-m dtranscript` form and needs updating to match.
 
 | Flag | Choices | Default |
 |---|---|---|

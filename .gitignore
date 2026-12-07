@@ -13,6 +13,9 @@ venv/
 output/*
 !output/.gitkeep
 
+# Pipeline v2 job checkpoints (audio, chunk WAVs, per-job manifests)
+.jobs/
+
 # Frontend (Next.js)
 frontend/node_modules/
 frontend/.next/

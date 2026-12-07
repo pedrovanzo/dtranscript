@@ -1,7 +1,7 @@
 import pytest
 
-from dtranscript.core import render_markdown, slugify
-from dtranscript.youtube import Segment, Transcript, fmt_ts, parse_video_id
+from engine.core import render_markdown, slugify
+from engine.youtube import Segment, Transcript, fmt_ts, parse_video_id
 
 VID = "dQw4w9WgXcQ"
 

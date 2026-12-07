@@ -6,14 +6,16 @@ the extraction/Whisper/Claude-bridge pipeline in dtranscript/ is unchanged.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
-from dtranscript.core import (
+from engine.core import (
     LANG_INSTRUCTIONS,
     OUTPUT_DIR,
     default_template,
@@ -22,7 +24,9 @@ from dtranscript.core import (
     preferred_language,
     save_markdown,
 )
-from dtranscript.llm import DEFAULT_PROFILE, PROFILE_CONFIG_DIRS
+from engine.llm import DEFAULT_PROFILE, PROFILE_CONFIG_DIRS
+from engine.pipeline_v2 import engine as v2_engine
+from engine.pipeline_v2.jobs import JobError, manager as v2_jobs
 
 MODELS = ["cli-default", "sonnet", "opus", "haiku"]
 WHISPER_SIZES = ["tiny", "base", "small", "medium", "large-v3"]
@@ -111,6 +115,124 @@ def api_extract(req: ExtractRequest):
             "cache_creation_input_tokens": usage.cache_creation_input_tokens,
             "cost_usd": usage.cost_usd,
         },
+    }
+
+
+
+
+
+# --------------------------------------------------------------------------- #
+# Pipeline v2: async, chunked, Metal-accelerated (whisper.cpp) jobs.
+# Additive only — /api/extract above is untouched, v1's contract never changes under
+# it. See PIPELINE_V2.md.
+# --------------------------------------------------------------------------- #
+
+class CreateJobRequest(BaseModel):
+    url: str
+    force_whisper: bool = False
+    model_size: str = "small"
+    chunk_seconds: float | None = None
+    max_workers: int | None = None
+    languages: list[str] | None = None
+
+
+@app.get("/api/v2/config")
+def v2_config():
+    return {
+        "whisper_cpp_available": v2_engine.is_available(),
+        "model_sizes": list(v2_engine.MODEL_FILES),
+    }
+
+
+@app.post("/api/v2/jobs")
+def v2_create_job(req: CreateJobRequest):
+    job = v2_jobs.create(req.model_dump())
+    return {"job_id": job.job_id}
+
+
+@app.get("/api/v2/jobs")
+def v2_list_jobs():
+    return [job.progress().to_dict() for job in v2_jobs.list()]
+
+
+@app.get("/api/v2/jobs/{job_id}")
+def v2_get_job(job_id: str):
+    try:
+        return v2_jobs.get(job_id).progress().to_dict()
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/v2/jobs/{job_id}/stream")
+async def v2_stream_job(job_id: str):
+    try:
+        job = v2_jobs.get(job_id)
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+    async def events():
+        last = None
+        while True:
+            snapshot = json.dumps(job.progress().to_dict())
+            if snapshot != last:
+                yield f"data: {snapshot}\n\n"
+                last = snapshot
+            if job.state in ("done", "error", "cancelled"):
+                break
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+@app.post("/api/v2/jobs/{job_id}/pause")
+def v2_pause_job(job_id: str):
+    try:
+        return v2_jobs.pause(job_id).progress().to_dict()
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/v2/jobs/{job_id}/resume")
+def v2_resume_job(job_id: str):
+    try:
+        return v2_jobs.resume(job_id).progress().to_dict()
+    except JobError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/v2/jobs/{job_id}/cancel")
+def v2_cancel_job(job_id: str):
+    try:
+        return v2_jobs.cancel(job_id).progress().to_dict()
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.post("/api/v2/jobs/{job_id}/restart")
+def v2_restart_job(job_id: str):
+    try:
+        job = v2_jobs.restart(job_id)
+        return {"job_id": job.job_id}
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/v2/jobs/{job_id}/result")
+def v2_job_result(job_id: str):
+    try:
+        job = v2_jobs.get(job_id)
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    transcript_path = job.dir / "transcript.json"
+    if job.state != "done" or not transcript_path.exists():
+        raise HTTPException(409, f"Job {job_id} is not done yet (state={job.state}).")
+    data = json.loads(transcript_path.read_text())
+    return {
+        "title": job.video_meta.get("title"),
+        "channel": job.video_meta.get("channel"),
+        "source": data["source"],
+        "segments": data["segments"],
+        "file_name": job.output_file,
     }
 
 
